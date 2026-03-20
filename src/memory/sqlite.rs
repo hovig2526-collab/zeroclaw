@@ -355,18 +355,19 @@ impl SqliteMemory {
         let mut stmt = conn.prepare(&sql)?;
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
             param_values.iter().map(AsRef::as_ref).collect();
-        let rows = stmt.query_map(params_ref.as_slice(), |row| {
-            let id: String = row.get(0)?;
-            let blob: Vec<u8> = row.get(1)?;
-            Ok((id, blob))
-        })?;
+        let mut rows = stmt.query(params_ref.as_slice())?;
 
         let mut scored: Vec<(String, f32)> = Vec::new();
-        for row in rows {
-            let (id, blob) = row?;
-            let emb = vector::bytes_to_vec(&blob);
-            let sim = vector::cosine_similarity(query_embedding, &emb);
+        while let Some(row) = rows.next()? {
+            // Get blob as a slice to avoid heap allocation
+            let blob_ref = row.get_ref(1)?.as_blob()?;
+
+            // Zero-allocation similarity check
+            let sim = vector::cosine_similarity_to_bytes(query_embedding, blob_ref);
+
             if sim > 0.0 {
+                // Only allocate String ID if it matches
+                let id: String = row.get(0)?;
                 scored.push((id, sim));
             }
         }

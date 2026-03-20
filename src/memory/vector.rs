@@ -34,6 +34,42 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     sim
 }
 
+/// Cosine similarity between an f32 slice and a byte slice (little-endian f32s).
+///
+/// Avoids heap allocation by reading directly from the byte slice.
+pub fn cosine_similarity_to_bytes(a: &[f32], b_bytes: &[u8]) -> f32 {
+    if a.len() * 4 != b_bytes.len() || a.is_empty() {
+        return 0.0;
+    }
+
+    let mut dot = 0.0_f64;
+    let mut norm_a = 0.0_f64;
+    let mut norm_b = 0.0_f64;
+
+    for (x, y_chunk) in a.iter().zip(b_bytes.chunks_exact(4)) {
+        let x = f64::from(*x);
+        let y_arr: [u8; 4] = y_chunk.try_into().unwrap_or([0; 4]);
+        let y = f64::from(f32::from_le_bytes(y_arr));
+        dot += x * y;
+        norm_a += x * x;
+        norm_b += y * y;
+    }
+
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    if !denom.is_finite() || denom < f64::EPSILON {
+        return 0.0;
+    }
+
+    let raw = dot / denom;
+    if !raw.is_finite() {
+        return 0.0;
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    let sim = raw.clamp(0.0, 1.0) as f32;
+    sim
+}
+
 /// Serialize f32 vector to bytes (little-endian)
 pub fn vec_to_bytes(v: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(v.len() * 4);
@@ -78,7 +114,9 @@ pub fn hybrid_merge(
 ) -> Vec<ScoredResult> {
     use std::collections::HashMap;
 
-    let mut map: HashMap<String, ScoredResult> = HashMap::new();
+    // Pre-allocate to reduce re-allocations
+    let mut map: HashMap<String, ScoredResult> =
+        HashMap::with_capacity(vector_results.len() + keyword_results.len());
 
     // Normalize vector scores (already 0–1 from cosine similarity)
     for (id, score) in vector_results {
@@ -297,6 +335,18 @@ mod tests {
     fn cosine_single_element() {
         assert!((cosine_similarity(&[5.0], &[5.0]) - 1.0).abs() < 0.001);
         assert!(cosine_similarity(&[5.0], &[-5.0]).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn cosine_to_bytes_matches_regular() {
+        let a = vec![1.0, 2.0, 3.0];
+        let b = vec![1.1, 2.1, 3.1];
+        let b_bytes = vec_to_bytes(&b);
+
+        let sim1 = cosine_similarity(&a, &b);
+        let sim2 = cosine_similarity_to_bytes(&a, &b_bytes);
+
+        assert!((sim1 - sim2).abs() < f32::EPSILON);
     }
 
     #[test]
